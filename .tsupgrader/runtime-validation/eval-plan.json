@@ -1,0 +1,109 @@
+{
+  "generatedAt": "2026-11-30T17:03:54Z",
+  "generatedOnPlatform": "win32",
+  "projectType": "server",
+  "setup": [
+    {
+      "command": "npm",
+      "args": ["ci"]
+    }
+  ],
+  "assertions": [
+    {
+      "name": "api-typecheck",
+      "kind": "process",
+      "command": "npm",
+      "args": ["run", "typecheck"],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 180
+    },
+    {
+      "name": "api-build",
+      "kind": "process",
+      "command": "npm",
+      "args": ["run", "build"],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 180
+    },
+    {
+      "name": "tests-pass",
+      "kind": "process",
+      "command": "npm",
+      "args": ["test"],
+      "verificationMethod": "test-results",
+      "expected": "0",
+      "timeoutSeconds": 300
+    },
+    {
+      "name": "production-schema-sync",
+      "kind": "process",
+      "command": "npm",
+      "args": ["run", "db:push"],
+      "env": {
+        "DATABASE_URL": "file:./prisma/dev.db",
+        "NODE_ENV": "production"
+      },
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 120
+    },
+    {
+      "name": "initial-admin-bootstrap",
+      "kind": "process",
+      "command": "npm",
+      "args": ["run", "bootstrap:admin"],
+      "env": {
+        "DATABASE_URL": "file:./prisma/dev.db",
+        "INITIAL_ADMIN_EMAIL": "runtime-validation@example.test",
+        "INITIAL_ADMIN_NAME": "Runtime Validation Administrator",
+        "INITIAL_ADMIN_PASSWORD": "validation-password-123",
+        "NODE_ENV": "production"
+      },
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 120
+    },
+    {
+      "name": "api-health-route",
+      "kind": "http-probe",
+      "startCommand": "node",
+      "startArgs": ["dist/server.js"],
+      "env": {
+        "DATABASE_URL": "file:./prisma/dev.db",
+        "JWT_SECRET": "runtime-validation-secret-1234567890",
+        "INITIAL_ADMIN_EMAIL": "runtime-validation@example.test",
+        "INITIAL_ADMIN_NAME": "Runtime Validation Administrator",
+        "INITIAL_ADMIN_PASSWORD": "validation-password-123",
+        "NODE_ENV": "production",
+        "CORS_ORIGINS": "https://attendease-web.onrender.com",
+        "PORT": "4123"
+      },
+      "url": "http://127.0.0.1:4123/api/health",
+      "verificationMethod": "http-status",
+      "expected": "200",
+      "timeoutSeconds": 120
+    },
+    {
+      "name": "students-route-rejects-anonymous",
+      "kind": "http-probe",
+      "startCommand": "node",
+      "startArgs": ["dist/server.js"],
+      "env": {
+        "DATABASE_URL": "file:./prisma/dev.db",
+        "JWT_SECRET": "runtime-validation-secret-1234567890",
+        "INITIAL_ADMIN_EMAIL": "runtime-validation@example.test",
+        "INITIAL_ADMIN_NAME": "Runtime Validation Administrator",
+        "INITIAL_ADMIN_PASSWORD": "validation-password-123",
+        "NODE_ENV": "production",
+        "CORS_ORIGINS": "https://attendease-web.onrender.com",
+        "PORT": "4123"
+      },
+      "url": "http://127.0.0.1:4123/api/students",
+      "verificationMethod": "http-status",
+      "expected": "401",
+      "timeoutSeconds": 120
+    }
+  ]
+}
