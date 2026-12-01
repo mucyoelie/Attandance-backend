@@ -21,6 +21,27 @@ const router = Router();
 
 const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
 
+router.get(
+  '/registration-options',
+  asyncHandler(async (_req, res) => {
+    const years = await prisma.academicYear.findMany({
+      where: { classes: { some: { status: 'ACTIVE' } } },
+      select: {
+        id: true,
+        name: true,
+        isActive: true,
+        classes: {
+          where: { status: 'ACTIVE' },
+          select: { id: true, name: true },
+          orderBy: { name: 'asc' },
+        },
+      },
+      orderBy: [{ isActive: 'desc' }, { startDate: 'desc' }],
+    });
+    res.json({ data: years });
+  }),
+);
+
 const publicUser = (user: {
   id: string;
   email: string;
@@ -77,13 +98,30 @@ router.post(
   '/register',
   validate(registerSchema),
   asyncHandler(async (req, res) => {
-    const { fullName, email, password, role } = req.body;
+    const { fullName, email, password, role, academicYearId, classId } = req.body;
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) throw new AppError(409, 'A user with that email already exists.', 'DUPLICATE');
 
     const accountNumber = role === 'STUDENT' ? await nextStudentNumber() : await nextStaffNumber();
     const passwordHash = await bcrypt.hash(password, 10);
     const user = await prisma.$transaction(async (tx) => {
+      if (role === 'STUDENT') {
+        if (!academicYearId || !classId) {
+          throw new AppError(422, 'Academic year and class are required.', 'INVALID_ENROLLMENT');
+        }
+        const classRecord = await tx.class.findFirst({
+          where: { id: classId, academicYearId, status: 'ACTIVE' },
+          select: { id: true },
+        });
+        if (!classRecord) {
+          throw new AppError(
+            422,
+            'Choose an active class in the selected academic year.',
+            'INVALID_ENROLLMENT',
+          );
+        }
+      }
+
       const createdUser = await tx.user.create({
         data: { email, fullName, role, passwordHash },
       });
@@ -96,6 +134,9 @@ router.post(
             email,
             enrollmentDate: new Date(),
           },
+        });
+        await tx.classEnrollment.create({
+          data: { studentId: student.id, classId, startDate: new Date() },
         });
         return { ...createdUser, student, teacher: null };
       }

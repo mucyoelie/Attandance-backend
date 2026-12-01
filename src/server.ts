@@ -5,7 +5,7 @@ import { networkInterfaces } from 'node:os';
 
 const app = createApp();
 
-const server = app.listen(env.port, '0.0.0.0', () => {
+const server = app.listen(env.port, env.host, () => {
   if (env.nodeEnv === 'production') {
     console.log(`AttendEase API listening on port ${env.port}`);
     return;

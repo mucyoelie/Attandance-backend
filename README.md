@@ -13,19 +13,32 @@ npm run db:push
 npm run dev
 ```
 
-The API listens on all interfaces on port `4000` and prints both its localhost
-URL and detected LAN IPv4 URLs when it starts.
+By default, the API listens on all interfaces on port `4000` and prints its
+localhost URL and detected LAN IPv4 URLs when it starts. To bind only to a
+specific PC IPv4 address, set `HOST` in `.env`, or in PowerShell before starting:
+
+```powershell
+$env:HOST = "192.168.1.20" # replace with the PC's IPv4 address from ipconfig
+npm run dev
+```
+
+The default `HOST=0.0.0.0` is recommended for most local development. Use the
+PC's LAN URL from the startup output on a phone or another computer on the same
+Wi-Fi. If Windows Firewall prompts, allow Node.js on your private network.
 
 There are two ways to open it:
 
 1. On this laptop, use `http://localhost:4000`.
 2. From a phone or another computer on the same Wi-Fi, use the LAN URL printed
-   at startup, such as `http://192.168.1.77:4000`. If Windows Firewall prompts,
-   allow Node.js on your private network.
+   at startup, such as `http://192.168.1.20:4000`.
 
 For the Expo app, put the LAN URL in `attendease-mobile/.env` as
 `EXPO_PUBLIC_API_URL`, then restart Expo. Run tests with `npm test`; run a
 production build with `npm run build`.
+
+Teachers' submitted attendance appears in the administrator dashboard's
+approval queue. Students see attendance records and receive notifications only
+after an administrator approves the report.
 
 ## Deploy to Render
 

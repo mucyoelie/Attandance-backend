@@ -22,6 +22,7 @@ if (nodeEnv === 'production' && jwtSecret.length < 32) {
 
 export const env = {
   nodeEnv,
+  host: process.env.HOST?.trim() || '0.0.0.0',
   port: Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 4000,
   databaseUrl: required('DATABASE_URL', 'file:./dev.db'),
   jwtSecret,

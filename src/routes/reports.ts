@@ -42,6 +42,7 @@ router.get(
 
     const sessions = await prisma.classSession.findMany({
       where: {
+        approvalStatus: 'APPROVED',
         startsAt: { gte: start, lt: end },
         ...(query.classId ? { classId: query.classId } : {}),
         ...(allowed ? { classId: { in: allowed } } : {}),
@@ -91,6 +92,7 @@ router.get(
 
     const sessions = await prisma.classSession.findMany({
       where: {
+        approvalStatus: 'APPROVED',
         startsAt: { gte: start, lt: end },
         ...(query.classId ? { classId: query.classId } : {}),
         ...(allowed ? { classId: { in: allowed } } : {}),
@@ -161,9 +163,14 @@ router.get(
       prisma.attendanceRecord.findMany({
         where: {
           studentId: req.params.id,
-          ...(range ? { session: { startsAt: range } } : {}),
+          session: {
+            approvalStatus: 'APPROVED',
+            ...(range ? { startsAt: range } : {}),
+          },
         },
         include: {
+          recordedBy: { select: { fullName: true, role: true } },
+          correctedBy: { select: { fullName: true, role: true } },
           session: {
             include: {
               class: { select: { id: true, name: true } },
@@ -186,7 +193,10 @@ router.get(
         id: record.id,
         status: record.status,
         remarks: record.remarks,
+        recordedAt: record.recordedAt,
+        recordedBy: record.recordedBy,
         correctedAt: record.correctedAt,
+        correctedBy: record.correctedBy,
         correctionReason: record.correctionReason,
         session: {
           id: record.session.id,
@@ -275,6 +285,7 @@ router.get(
       const allowed = await scopedClassIds(req.user!.role, req.user!.teacherId);
       const sessions = await prisma.classSession.findMany({
         where: {
+          approvalStatus: 'APPROVED',
           startsAt: { gte: start, lt: end },
           ...(query.classId ? { classId: query.classId } : {}),
           ...(allowed ? { classId: { in: allowed } } : {}),

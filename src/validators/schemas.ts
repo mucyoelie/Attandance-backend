@@ -18,6 +18,24 @@ export const registerSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address'),
   password,
   role: z.enum(['STUDENT', 'TEACHER']),
+  academicYearId: z.string().min(1, 'Academic year is required').optional(),
+  classId: z.string().min(1, 'Class is required').optional(),
+}).superRefine((data, ctx) => {
+  if (data.role !== 'STUDENT') return;
+  if (!data.academicYearId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['academicYearId'],
+      message: 'Academic year is required',
+    });
+  }
+  if (!data.classId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['classId'],
+      message: 'Class is required',
+    });
+  }
 });
 
 export const forgotPasswordSchema = z.object({

@@ -11,15 +11,21 @@ const PASSWORD = 'Password123!';
 const state: {
   adminToken: string;
   teacherToken: string;
+  teacherId: string;
   studentToken: string;
   studentId: string;
+  academicYearId: string;
+  classId: string;
   otherClassId: string;
   sessionId: string;
 } = {
   adminToken: '',
   teacherToken: '',
+  teacherId: '',
   studentToken: '',
   studentId: '',
+  academicYearId: '',
+  classId: '',
   otherClassId: '',
   sessionId: '',
 };
@@ -60,6 +66,7 @@ beforeAll(async () => {
       email: teacherUser.email,
     },
   });
+  state.teacherId = teacher.id;
 
   const student = await prisma.student.create({
     data: {
@@ -89,12 +96,14 @@ beforeAll(async () => {
       isActive: true,
     },
   });
+  state.academicYearId = year.id;
   const subject = await prisma.subject.create({
     data: { code: 'CS101', name: 'Introduction to Programming' },
   });
   const classRecord = await prisma.class.create({
     data: { name: 'Test Class', academicYearId: year.id },
   });
+  state.classId = classRecord.id;
   const otherClass = await prisma.class.create({
     data: { name: 'Unassigned Class', academicYearId: year.id },
   });
@@ -159,6 +168,101 @@ describe('attendance policy', () => {
 });
 
 describe('authentication and authorization', () => {
+  it('lets admins deactivate and reactivate students without removing enrollment history', async () => {
+    try {
+      const deactivated = await request(app)
+        .patch(`/api/students/${state.studentId}`)
+        .set('Authorization', `Bearer ${state.adminToken}`)
+        .send({ status: 'INACTIVE' });
+      expect(deactivated.status).toBe(200);
+      expect(deactivated.body.student.status).toBe('INACTIVE');
+
+      const student = await prisma.student.findUnique({
+        where: { id: state.studentId },
+        include: { user: true },
+      });
+      expect(student?.user.status).toBe('INACTIVE');
+      expect(
+        await prisma.classEnrollment.count({ where: { studentId: state.studentId } }),
+      ).toBeGreaterThan(0);
+    } finally {
+      await request(app)
+        .patch(`/api/students/${state.studentId}`)
+        .set('Authorization', `Bearer ${state.adminToken}`)
+        .send({ status: 'ACTIVE' });
+    }
+  });
+
+  it('lets admins deactivate and reactivate teachers while retaining assignments', async () => {
+    try {
+      const deactivated = await request(app)
+        .patch(`/api/teachers/${state.teacherId}`)
+        .set('Authorization', `Bearer ${state.adminToken}`)
+        .send({ status: 'INACTIVE' });
+      expect(deactivated.status).toBe(200);
+      expect(deactivated.body.teacher.status).toBe('INACTIVE');
+
+      const teacher = await prisma.teacher.findUnique({
+        where: { id: state.teacherId },
+        include: { user: true },
+      });
+      expect(teacher?.user.status).toBe('INACTIVE');
+      expect(
+        await prisma.teacherAssignment.count({ where: { teacherId: state.teacherId } }),
+      ).toBeGreaterThan(0);
+    } finally {
+      await request(app)
+        .patch(`/api/teachers/${state.teacherId}`)
+        .set('Authorization', `Bearer ${state.adminToken}`)
+        .send({ status: 'ACTIVE' });
+    }
+  });
+
+  it('lists public student registration options', async () => {
+    const response = await request(app).get('/api/auth/registration-options');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: state.academicYearId,
+          classes: expect.arrayContaining([
+            expect.objectContaining({ id: state.classId, name: 'Test Class' }),
+          ]),
+        }),
+      ]),
+    );
+  });
+
+  it('requires students to select an academic year and class', async () => {
+    const response = await request(app)
+      .post('/api/auth/register')
+      .send({
+        fullName: 'Missing Enrollment',
+        email: 'missing.enrollment@test.local',
+        password: PASSWORD,
+        role: 'STUDENT',
+      });
+
+    expect(response.status).toBe(422);
+  });
+
+  it('rejects classes that do not belong to the selected academic year', async () => {
+    const response = await request(app)
+      .post('/api/auth/register')
+      .send({
+        fullName: 'Mismatched Enrollment',
+        email: 'mismatched.enrollment@test.local',
+        password: PASSWORD,
+        role: 'STUDENT',
+        academicYearId: 'another-year',
+        classId: state.classId,
+      });
+
+    expect(response.status).toBe(422);
+    expect(response.body.error.code).toBe('INVALID_ENROLLMENT');
+  });
+
   it('registers student accounts and signs them in', async () => {
     try {
       const response = await request(app)
@@ -168,6 +272,8 @@ describe('authentication and authorization', () => {
           email: 'new.student@test.local',
           password: PASSWORD,
           role: 'STUDENT',
+          academicYearId: state.academicYearId,
+          classId: state.classId,
         });
 
       expect(response.status).toBe(201);
@@ -181,6 +287,16 @@ describe('authentication and authorization', () => {
       });
       expect(student?.email).toBe('new.student@test.local');
       expect(student?.user.role).toBe('STUDENT');
+      if (!student) throw new Error('Registered student record was not created.');
+      const enrollment = await prisma.classEnrollment.findUnique({
+        where: {
+          studentId_classId: {
+            studentId: student.id,
+            classId: state.classId,
+          },
+        },
+      });
+      expect(enrollment?.status).toBe('ACTIVE');
 
       const profile = await request(app)
         .get('/api/auth/me')
@@ -188,6 +304,13 @@ describe('authentication and authorization', () => {
       expect(profile.status).toBe(200);
       expect(profile.body.user.studentId).toBe(student?.id);
     } finally {
+      const student = await prisma.student.findFirst({
+        where: { email: 'new.student@test.local' },
+        select: { id: true },
+      });
+      if (student) {
+        await prisma.classEnrollment.deleteMany({ where: { studentId: student.id } });
+      }
       await prisma.user.deleteMany({ where: { email: 'new.student@test.local' } });
     }
   });
@@ -245,6 +368,8 @@ describe('authentication and authorization', () => {
         email: 'student@test.local',
         password: PASSWORD,
         role: 'STUDENT',
+        academicYearId: state.academicYearId,
+        classId: state.classId,
       });
     expect(response.status).toBe(409);
     expect(response.body.error.code).toBe('DUPLICATE');
@@ -279,6 +404,45 @@ describe('authentication and authorization', () => {
 });
 
 describe('attendance submission', () => {
+  it('prevents teachers from submitting attendance for an unassigned class', async () => {
+    const original = await prisma.classSession.findUniqueOrThrow({
+      where: { id: state.sessionId },
+    });
+    const unassignedSession = await prisma.classSession.create({
+      data: {
+        classId: state.otherClassId,
+        subjectId: original.subjectId,
+        teacherId: original.teacherId,
+        startsAt: new Date('2026-01-13T08:00:00.000Z'),
+        endsAt: new Date('2026-01-13T09:30:00.000Z'),
+      },
+    });
+
+    const response = await request(app)
+      .post('/api/attendance')
+      .set('Authorization', `Bearer ${state.teacherToken}`)
+      .send({
+        sessionId: unassignedSession.id,
+        records: [{ studentId: state.studentId, status: 'PRESENT' }],
+      });
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('FORBIDDEN');
+  });
+
+  it('rejects a report until every enrolled student is marked', async () => {
+    const response = await request(app)
+      .post('/api/attendance')
+      .set('Authorization', `Bearer ${state.teacherToken}`)
+      .send({
+        sessionId: state.sessionId,
+        records: [{ studentId: state.studentId, status: 'PRESENT' }],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('INCOMPLETE_ROSTER');
+  });
+
   it('submits attendance once and rejects duplicates', async () => {
     const roster = await prisma.student.findMany({ select: { id: true } });
     const records = roster.map((student) => ({
@@ -301,6 +465,135 @@ describe('attendance submission', () => {
 
     const stored = await prisma.attendanceRecord.count({ where: { sessionId: state.sessionId } });
     expect(stored).toBe(roster.length);
+
+    const submittedSession = await prisma.classSession.findUniqueOrThrow({
+      where: { id: state.sessionId },
+    });
+    expect(submittedSession.status).toBe('SUBMITTED');
+    expect(submittedSession.approvalStatus).toBe('PENDING_APPROVAL');
+
+    const admin = await prisma.user.findUniqueOrThrow({
+      where: { email: 'admin@test.local' },
+    });
+    const adminNotification = await prisma.notification.findFirst({
+      where: {
+        userId: admin.id,
+        type: 'ATTENDANCE',
+        title: 'Attendance awaiting approval',
+      },
+    });
+    expect(adminNotification?.message).toContain('Test Class');
+    expect(adminNotification?.message).toContain('2026-01-12');
+
+    const student = await prisma.student.findUniqueOrThrow({
+      where: { id: state.studentId },
+      include: { user: true },
+    });
+    const studentNotification = await prisma.notification.findFirst({
+      where: { userId: student.userId, type: 'ATTENDANCE', title: 'Attendance approved' },
+    });
+    expect(studentNotification).toBeNull();
+
+    const historyBeforeApproval = await request(app)
+      .get(`/api/attendance/student/${state.studentId}`)
+      .set('Authorization', `Bearer ${state.studentToken}`);
+    expect(historyBeforeApproval.status).toBe(200);
+    expect(historyBeforeApproval.body.records).toHaveLength(0);
+    expect(historyBeforeApproval.body.summary.eligibleSessions).toBe(0);
+
+    const reportBeforeApproval = await request(app)
+      .get(`/api/reports/student/${state.studentId}`)
+      .set('Authorization', `Bearer ${state.studentToken}`);
+    expect(reportBeforeApproval.status).toBe(200);
+    expect(reportBeforeApproval.body.records).toHaveLength(0);
+    expect(reportBeforeApproval.body.summary.eligibleSessions).toBe(0);
+
+    const sessionBeforeApproval = await request(app)
+      .get(`/api/sessions/${state.sessionId}`)
+      .set('Authorization', `Bearer ${state.studentToken}`);
+    expect(sessionBeforeApproval.status).toBe(200);
+    expect(sessionBeforeApproval.body.session.myRecord).toBeNull();
+
+    const dashboard = await request(app)
+      .get('/api/dashboard')
+      .set('Authorization', `Bearer ${state.adminToken}`);
+    expect(dashboard.status).toBe(200);
+    expect(dashboard.body.pendingApprovals.map((session: { id: string }) => session.id))
+      .toContain(state.sessionId);
+  });
+
+  it('lets only an administrator approve a report and then releases it to students', async () => {
+    const denied = await request(app)
+      .post(`/api/sessions/${state.sessionId}/approve`)
+      .set('Authorization', `Bearer ${state.studentToken}`);
+    expect(denied.status).toBe(403);
+
+    const approved = await request(app)
+      .post(`/api/sessions/${state.sessionId}/approve`)
+      .set('Authorization', `Bearer ${state.adminToken}`);
+    expect(approved.status).toBe(200);
+    expect(approved.body.approvalStatus).toBe('APPROVED');
+
+    const repeatedApproval = await request(app)
+      .post(`/api/sessions/${state.sessionId}/approve`)
+      .set('Authorization', `Bearer ${state.adminToken}`);
+    expect(repeatedApproval.status).toBe(409);
+    expect(repeatedApproval.body.error.code).toBe('NOT_PENDING');
+
+    const session = await prisma.classSession.findUniqueOrThrow({
+      where: { id: state.sessionId },
+    });
+    expect(session.approvalStatus).toBe('APPROVED');
+    expect(session.approvedById).not.toBeNull();
+    expect(session.approvedAt).not.toBeNull();
+
+    const historyAfterApproval = await request(app)
+      .get(`/api/attendance/student/${state.studentId}`)
+      .set('Authorization', `Bearer ${state.studentToken}`);
+    expect(historyAfterApproval.status).toBe(200);
+    expect(historyAfterApproval.body.records).toHaveLength(1);
+    expect(historyAfterApproval.body.summary.eligibleSessions).toBe(1);
+
+    const student = await prisma.student.findUniqueOrThrow({
+      where: { id: state.studentId },
+      include: { user: true },
+    });
+    const notification = await prisma.notification.findFirst({
+      where: { userId: student.userId, type: 'ATTENDANCE', title: 'Attendance approved' },
+    });
+    expect(notification?.message).toContain('Test Class');
+    expect(notification?.message).toContain('2026-01-12');
+    expect(notification?.message).toContain('present');
+  });
+
+  it('prevents a student from being marked twice in the same class on the same date', async () => {
+    const original = await prisma.classSession.findUniqueOrThrow({
+      where: { id: state.sessionId },
+    });
+    const secondSession = await prisma.classSession.create({
+      data: {
+        classId: original.classId,
+        subjectId: original.subjectId,
+        teacherId: original.teacherId,
+        startsAt: new Date('2026-01-12T10:00:00.000Z'),
+        endsAt: new Date('2026-01-12T11:30:00.000Z'),
+      },
+    });
+    const roster = await prisma.classEnrollment.findMany({
+      where: { classId: original.classId, status: 'ACTIVE' },
+      select: { studentId: true },
+    });
+
+    const response = await request(app)
+      .post('/api/attendance')
+      .set('Authorization', `Bearer ${state.teacherToken}`)
+      .send({
+        sessionId: secondSession.id,
+        records: roster.map(({ studentId }) => ({ studentId, status: 'PRESENT' })),
+      });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('DAILY_ATTENDANCE_EXISTS');
   });
 
   it('computes the student percentage from the stored records', async () => {
@@ -332,5 +625,17 @@ describe('attendance submission', () => {
       where: { entityType: 'AttendanceRecord', entityId: record!.id, action: 'ATTENDANCE_CORRECTED' },
     });
     expect(audit?.reason).toBe('Student arrived during the lesson');
+
+    const student = await prisma.student.findUniqueOrThrow({
+      where: { id: state.studentId },
+      include: { user: true },
+    });
+    const notification = await prisma.notification.findFirst({
+      where: { userId: student.userId, type: 'ATTENDANCE', title: 'Attendance updated' },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(notification?.message).toContain('Test Class');
+    expect(notification?.message).toContain('2026-01-12');
+    expect(notification?.message).toContain('present to late');
   });
 });

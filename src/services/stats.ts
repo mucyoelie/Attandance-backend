@@ -20,7 +20,10 @@ export async function studentSummary(studentId: string, range?: DateRange): Prom
   const records = await prisma.attendanceRecord.findMany({
     where: {
       studentId,
-      ...(range ? { session: { startsAt: range } } : {}),
+      session: {
+        approvalStatus: 'APPROVED',
+        ...(range ? { startsAt: range } : {}),
+      },
     },
     select: { status: true },
   });
@@ -44,6 +47,7 @@ export async function classReport(
   const sessions = await prisma.classSession.findMany({
     where: {
       classId,
+      approvalStatus: 'APPROVED',
       ...(options.subjectId ? { subjectId: options.subjectId } : {}),
       ...(options.range ? { startsAt: options.range } : {}),
     },

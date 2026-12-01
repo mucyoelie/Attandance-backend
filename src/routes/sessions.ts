@@ -5,6 +5,7 @@ import { AppError, asyncHandler } from '../middleware/error';
 import { validate } from '../middleware/validate';
 import { assertClassAccess, assertTeacherAssignment, teacherClassIds } from '../services/access';
 import { recordAudit } from '../services/audit';
+import { loadPolicy, studentSummary } from '../services/stats';
 import { rangeFromQuery } from '../utils/dates';
 import { paged, pagination } from '../utils/pagination';
 import { createSessionSchema, listQuerySchema } from '../validators/schemas';
@@ -130,15 +131,123 @@ router.get(
 
     res.json(
       paged(
-        sessions.map((session) => ({
+        sessions.map(({ _count, ...session }) => ({
           ...session,
-          recordedCount: session._count.records,
+          _count: {
+            records:
+              req.user!.role === 'STUDENT' && session.approvalStatus !== 'APPROVED'
+                ? 0
+                : _count.records,
+          },
+          recordedCount:
+            req.user!.role === 'STUDENT' && session.approvalStatus !== 'APPROVED'
+              ? 0
+              : _count.records,
         })),
         total,
         page,
         limit,
       ),
     );
+  }),
+);
+
+router.post(
+  '/:id/approve',
+  requireRole('ADMIN'),
+  asyncHandler(async (req, res) => {
+    const approvedAt = new Date();
+    const approval = await prisma.$transaction(async (tx) => {
+      const session = await tx.classSession.findUnique({
+        where: { id: req.params.id },
+        include: {
+          class: { select: { name: true } },
+          subject: { select: { name: true } },
+          records: {
+            include: {
+              student: { select: { id: true, userId: true } },
+            },
+          },
+        },
+      });
+      if (!session) throw new AppError(404, 'Session not found.', 'NOT_FOUND');
+      if (session.status !== 'SUBMITTED' || session.approvalStatus !== 'PENDING_APPROVAL') {
+        throw new AppError(409, 'This attendance report is not awaiting approval.', 'NOT_PENDING');
+      }
+      if (session.records.length === 0) {
+        throw new AppError(409, 'This session has no attendance records to approve.', 'NO_RECORDS');
+      }
+
+      const updated = await tx.classSession.updateMany({
+        where: {
+          id: session.id,
+          status: 'SUBMITTED',
+          approvalStatus: 'PENDING_APPROVAL',
+        },
+        data: {
+          approvalStatus: 'APPROVED',
+          approvedAt,
+          approvedById: req.user!.id,
+        },
+      });
+      if (updated.count !== 1) {
+        throw new AppError(409, 'This attendance report is not awaiting approval.', 'NOT_PENDING');
+      }
+
+      const attendanceDate = session.startsAt.toISOString().slice(0, 10);
+      await tx.notification.createMany({
+        data: session.records.map((record) => ({
+          userId: record.student.userId,
+          type: 'ATTENDANCE',
+          title: 'Attendance approved',
+          message: `Your attendance for ${session.class.name} (${session.subject.name}) on ${attendanceDate} was approved. You were marked ${record.status.toLowerCase()}.`,
+        })),
+      });
+      await tx.auditLog.create({
+        data: {
+          actorUserId: req.user!.id,
+          action: 'ATTENDANCE_APPROVED',
+          entityType: 'ClassSession',
+          entityId: session.id,
+          metadata: JSON.stringify({
+            classId: session.classId,
+            subjectId: session.subjectId,
+            records: session.records.length,
+          }),
+        },
+      });
+
+      return {
+        sessionId: session.id,
+        studentIds: session.records.map((record) => ({
+          id: record.student.id,
+          userId: record.student.userId,
+        })),
+      };
+    });
+
+    const policy = await loadPolicy();
+    for (const student of approval.studentIds) {
+      const summary = await studentSummary(student.id);
+      if (summary.percentage < policy.threshold && summary.eligibleSessions > 0) {
+        await prisma.notification.create({
+          data: {
+            userId: student.userId,
+            type: 'ALERT',
+            title: 'Attendance below threshold',
+            message: `Your attendance is ${summary.percentage}%, below the required ${policy.threshold}%.`,
+          },
+        });
+      }
+    }
+
+    res.json({
+      message: 'Attendance approved and released to students.',
+      sessionId: approval.sessionId,
+      approvalStatus: 'APPROVED',
+      approvedAt,
+      approvedById: req.user!.id,
+    });
   }),
 );
 
@@ -151,6 +260,7 @@ router.get(
         class: true,
         subject: true,
         teacher: { select: { id: true, fullName: true } },
+        approvedBy: { select: { fullName: true } },
         records: {
           include: {
             student: { select: { id: true, studentNumber: true, fullName: true } },
@@ -171,7 +281,8 @@ router.get(
           startsAt: session.startsAt,
           endsAt: session.endsAt,
           status: session.status,
-          myRecord: own
+          approvalStatus: session.approvalStatus,
+          myRecord: own && session.approvalStatus === 'APPROVED'
             ? { status: own.status, remarks: own.remarks }
             : null,
         },

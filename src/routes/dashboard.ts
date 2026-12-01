@@ -28,7 +28,15 @@ router.get(
     const policy = await loadPolicy();
 
     if (user.role === 'ADMIN') {
-      const [students, teachers, classes, sessions, todaySessions, recentAudit] = await Promise.all([
+      const [
+        students,
+        teachers,
+        classes,
+        sessions,
+        todaySessions,
+        pendingApprovals,
+        recentAudit,
+      ] = await Promise.all([
         prisma.student.count({ where: { status: 'ACTIVE' } }),
         prisma.teacher.count({ where: { status: 'ACTIVE' } }),
         prisma.class.count({ where: { status: 'ACTIVE' } }),
@@ -37,6 +45,12 @@ router.get(
           where: { startsAt: { gte: start, lt: end } },
           include: sessionCard,
           orderBy: { startsAt: 'asc' },
+        }),
+        prisma.classSession.findMany({
+          where: { status: 'SUBMITTED', approvalStatus: 'PENDING_APPROVAL' },
+          include: sessionCard,
+          orderBy: { submittedAt: 'asc' },
+          take: 10,
         }),
         prisma.auditLog.findMany({
           include: { actor: { select: { fullName: true, role: true } } },
@@ -50,7 +64,10 @@ router.get(
           where: { status: 'ACTIVE' },
           select: { id: true, studentNumber: true, fullName: true },
         }),
-        prisma.attendanceRecord.findMany({ select: { studentId: true, status: true } }),
+        prisma.attendanceRecord.findMany({
+          where: { session: { approvalStatus: 'APPROVED' } },
+          select: { studentId: true, status: true },
+        }),
       ]);
       const byStudent = new Map<string, { status: string }[]>();
       for (const record of records) {
@@ -71,6 +88,7 @@ router.get(
         role: 'ADMIN',
         stats: { students, teachers, classes, sessions, unread },
         todaySessions,
+        pendingApprovals,
         atRisk,
         recentAudit,
         policy,
@@ -114,7 +132,10 @@ router.get(
 
       const studentIds = [...new Set(enrollments.map((enrollment) => enrollment.studentId))];
       const records = await prisma.attendanceRecord.findMany({
-        where: { studentId: { in: studentIds } },
+        where: {
+          studentId: { in: studentIds },
+          session: { approvalStatus: 'APPROVED' },
+        },
         select: { studentId: true, status: true },
       });
       const byStudent = new Map<string, { status: string }[]>();
@@ -163,7 +184,7 @@ router.get(
       }),
       studentSummary(studentId),
       prisma.attendanceRecord.findMany({
-        where: { studentId },
+        where: { studentId, session: { approvalStatus: 'APPROVED' } },
         include: {
           session: {
             include: {
@@ -182,7 +203,10 @@ router.get(
         },
         include: {
           ...sessionCard,
-          records: { where: { studentId }, select: { status: true } },
+          records: {
+            where: { studentId, session: { approvalStatus: 'APPROVED' } },
+            select: { status: true },
+          },
         },
         orderBy: { startsAt: 'asc' },
       }),
@@ -217,9 +241,10 @@ router.get(
       summary,
       belowThreshold: isBelowThreshold(summary, policy),
       recent,
-      todaySessions: enrolledSessions.map((session) => ({
+      todaySessions: enrolledSessions.map(({ records, ...session }) => ({
         ...session,
-        myStatus: session.records[0]?.status ?? null,
+        myStatus:
+          session.approvalStatus === 'APPROVED' ? records[0]?.status ?? null : null,
       })),
       upcoming,
       notifications,
