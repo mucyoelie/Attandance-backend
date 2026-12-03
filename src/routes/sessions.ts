@@ -8,7 +8,11 @@ import { recordAudit } from '../services/audit';
 import { loadPolicy, studentSummary } from '../services/stats';
 import { rangeFromQuery } from '../utils/dates';
 import { paged, pagination } from '../utils/pagination';
-import { createSessionSchema, listQuerySchema } from '../validators/schemas';
+import {
+  backfillAttendanceSchema,
+  createSessionSchema,
+  listQuerySchema,
+} from '../validators/schemas';
 
 const router = Router();
 router.use(authenticate);
@@ -149,6 +153,123 @@ router.get(
         limit,
       ),
     );
+  }),
+);
+
+router.post(
+  '/:id/records',
+  requireRole('ADMIN'),
+  validate(backfillAttendanceSchema),
+  asyncHandler(async (req, res) => {
+    const { studentId, status, remarks, reason } = req.body as {
+      studentId: string;
+      status: string;
+      remarks?: string | null;
+      reason: string;
+    };
+
+    const record = await prisma.$transaction(async (tx) => {
+      const session = await tx.classSession.findUnique({
+        where: { id: req.params.id },
+        include: {
+          class: { select: { name: true } },
+          subject: { select: { name: true } },
+        },
+      });
+      if (!session) throw new AppError(404, 'Session not found.', 'NOT_FOUND');
+      if (session.status !== 'SUBMITTED' || session.approvalStatus !== 'APPROVED') {
+        throw new AppError(
+          409,
+          'Attendance can only be added to an approved session.',
+          'SESSION_NOT_APPROVED',
+        );
+      }
+
+      const enrollment = await tx.classEnrollment.findFirst({
+        where: { classId: session.classId, studentId, status: 'ACTIVE' },
+        select: { student: { select: { userId: true } } },
+      });
+      if (!enrollment) {
+        throw new AppError(400, 'The student is not actively enrolled in this class.', 'NOT_ENROLLED');
+      }
+
+      const existing = await tx.attendanceRecord.findFirst({
+        where: { sessionId: session.id, studentId },
+        select: { id: true },
+      });
+      if (existing) {
+        throw new AppError(409, 'Attendance is already recorded for this student.', 'ALREADY_RECORDED');
+      }
+
+      const attendanceDate = session.startsAt.toISOString().slice(0, 10);
+      const dayStart = new Date(`${attendanceDate}T00:00:00.000Z`);
+      const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+      const existingForDay = await tx.attendanceRecord.findFirst({
+        where: {
+          studentId,
+          OR: [
+            { attendanceClassId: session.classId, attendanceDate },
+            {
+              attendanceClassId: null,
+              session: {
+                classId: session.classId,
+                startsAt: { gte: dayStart, lt: dayEnd },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+      });
+      if (existingForDay) {
+        throw new AppError(
+          409,
+          'Attendance has already been recorded for this student in this class on this date.',
+          'DAILY_ATTENDANCE_EXISTS',
+        );
+      }
+
+      const created = await tx.attendanceRecord.create({
+        data: {
+          sessionId: session.id,
+          studentId,
+          attendanceClassId: session.classId,
+          attendanceDate,
+          status,
+          remarks: remarks ?? null,
+          recordedById: req.user!.id,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorUserId: req.user!.id,
+          action: 'ATTENDANCE_BACKFILLED',
+          entityType: 'AttendanceRecord',
+          entityId: created.id,
+          reason,
+          metadata: JSON.stringify({
+            sessionId: session.id,
+            classId: session.classId,
+            subjectId: session.subjectId,
+            studentId,
+            status,
+          }),
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: enrollment.student.userId,
+          type: 'ATTENDANCE',
+          title: 'Attendance recorded',
+          message: `An administrator added your attendance for ${session.class.name} (${session.subject.name}) on ${attendanceDate}. You were marked ${status.toLowerCase()}.`,
+        },
+      });
+
+      return created;
+    });
+
+    res.status(201).json({ record });
   }),
 );
 

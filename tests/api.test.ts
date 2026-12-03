@@ -566,6 +566,108 @@ describe('attendance submission', () => {
     expect(notification?.message).toContain('present');
   });
 
+  it('lets admins backfill a missing record on an approved session and releases it in the student portal', async () => {
+    const user = await makeUser('backfill@test.local', 'STUDENT', 'Backfilled Student');
+    const student = await prisma.student.create({
+      data: {
+        userId: user.id,
+        studentNumber: 'STU-902',
+        fullName: user.fullName,
+        email: user.email,
+        enrollmentDate: new Date('2026-01-13T00:00:00.000Z'),
+      },
+    });
+    await prisma.classEnrollment.create({
+      data: {
+        studentId: student.id,
+        classId: state.classId,
+        startDate: new Date('2026-01-13T00:00:00.000Z'),
+      },
+    });
+
+    const originalSession = await prisma.classSession.findUniqueOrThrow({
+      where: { id: state.sessionId },
+      select: { subjectId: true },
+    });
+    const scheduledSession = await prisma.classSession.create({
+      data: {
+        classId: state.classId,
+        subjectId: originalSession.subjectId,
+        teacherId: state.teacherId,
+        startsAt: new Date('2026-01-13T08:00:00.000Z'),
+        endsAt: new Date('2026-01-13T09:30:00.000Z'),
+      },
+    });
+    const beforeApproval = await request(app)
+      .post(`/api/sessions/${scheduledSession.id}/records`)
+      .set('Authorization', `Bearer ${state.adminToken}`)
+      .send({
+        studentId: student.id,
+        status: 'PRESENT',
+        reason: 'Student enrolled after approval',
+      });
+    expect(beforeApproval.status).toBe(409);
+    expect(beforeApproval.body.error.code).toBe('SESSION_NOT_APPROVED');
+
+    const denied = await request(app)
+      .post(`/api/sessions/${state.sessionId}/records`)
+      .set('Authorization', `Bearer ${state.teacherToken}`)
+      .send({
+        studentId: student.id,
+        status: 'PRESENT',
+        reason: 'Student enrolled after approval',
+      });
+    expect(denied.status).toBe(403);
+
+    const backfilled = await request(app)
+      .post(`/api/sessions/${state.sessionId}/records`)
+      .set('Authorization', `Bearer ${state.adminToken}`)
+      .send({
+        studentId: student.id,
+        status: 'LATE',
+        reason: 'Teacher register confirmed the late arrival',
+      });
+    expect(backfilled.status).toBe(201);
+    expect(backfilled.body.record.status).toBe('LATE');
+    expect(backfilled.body.record.recordedById).toBeTruthy();
+
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: user.email, password: PASSWORD });
+    const history = await request(app)
+      .get(`/api/attendance/student/${student.id}`)
+      .set('Authorization', `Bearer ${login.body.token}`);
+    expect(history.status).toBe(200);
+    expect(history.body.records).toHaveLength(1);
+    expect(history.body.records[0].status).toBe('LATE');
+    expect(history.body.summary.eligibleSessions).toBe(1);
+
+    const audit = await prisma.auditLog.findFirst({
+      where: {
+        entityType: 'AttendanceRecord',
+        entityId: backfilled.body.record.id,
+        action: 'ATTENDANCE_BACKFILLED',
+      },
+    });
+    expect(audit?.reason).toBe('Teacher register confirmed the late arrival');
+
+    const notification = await prisma.notification.findFirst({
+      where: { userId: user.id, title: 'Attendance recorded' },
+    });
+    expect(notification?.message).toContain('late');
+
+    const duplicate = await request(app)
+      .post(`/api/sessions/${state.sessionId}/records`)
+      .set('Authorization', `Bearer ${state.adminToken}`)
+      .send({
+        studentId: student.id,
+        status: 'PRESENT',
+        reason: 'Duplicate should not be allowed',
+      });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error.code).toBe('ALREADY_RECORDED');
+  });
+
   it('prevents a student from being marked twice in the same class on the same date', async () => {
     const original = await prisma.classSession.findUniqueOrThrow({
       where: { id: state.sessionId },

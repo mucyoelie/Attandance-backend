@@ -160,6 +160,13 @@ export const correctAttendanceSchema = z.object({
   reason: z.string().trim().min(5, 'Explain why this record is being corrected'),
 });
 
+export const backfillAttendanceSchema = z.object({
+  studentId: z.string().min(1, 'Student is required'),
+  status: attendanceStatus,
+  remarks: z.string().trim().max(300).optional().nullable(),
+  reason: z.string().trim().min(5, 'Explain why this attendance is being added'),
+});
+
 export const updateSettingsSchema = z
   .object({
     institutionName: z.string().trim().min(2).optional(),
